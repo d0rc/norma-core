@@ -1,0 +1,12 @@
+{
+  "robot": "ElRobot follower",
+  "speed": 80,
+  "acceleration": 6,
+  "names": {"6": "wrist pitch", "7": "wrist roll"},
+  "hold": ["7"],
+  "gestures": [
+    {"name": "the wrist rises", "ticks": {"6": -380}},
+    {"name": "the wrist comes back down", "ticks": {"6": 0}}
+  ],
+  "calls": [[0], [1]]
+}
