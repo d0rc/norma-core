@@ -77,9 +77,9 @@ voice (they changed ours).
 ### 2. Try every state, and look
 
 Each beat's screen is a *state*: a layout, a view, pinned lanes. Put them in a states file and run `try_states.py`,
-which sets each and takes the console's own picture of it. Read every picture. A call that is accepted says nothing
-about how the screen looks: views came out blank, a name sat on top of the wrong robot, a panel was too small to read
-at video size. Framing is found here, by trying azimuths and distances and looking, not during a take.
+which sets each and takes the console's own picture of it, and prints every refusal and anything a call was taken
+with but could not do. Read every picture. A call that is accepted says nothing about how the screen looks: views
+came out blank, a name sat on top of the wrong robot, a panel was too small to read at video size. Framing is found here, by trying azimuths and distances and looking, not during a take.
 
 Make each take start on the screen the one before ends on, and say so in both scripts. Then the cut between them is
 invisible and either can be shot again alone.
@@ -99,13 +99,18 @@ second and skipped every glide, and that first recording was rightly sent back a
 A take script imports `Take` (see the head of `scripts/take.py` for the whole pattern): a pre-roll that puts the
 console in the opening state, `take.start()`, then steps by the clock (`take.until(t)`) so that a slow call does not
 shift the rest, each step a `take.do('k3 what the viewer sees', (method, params), ...)`. Start every mark with a short
-name of its own; the captions find steps by it. Keys come from the console by label (`take.console.robot('lamp')`),
-never written down.
+name of its own; the captions find steps by it. A call names a robot, a joint or a station camera by its label
+(`{'robot': 'Lamp'}`), so no key is ever written down.
+
+The window has to be showing: a console whose window was closed is hidden in the menu bar and still answers every
+call, which makes a take of the desktop behind it. Choose Show console in its tray menu first.
 
 - **One chapter, one take**, and a new folder per take. Nothing is overwritten; the cut decides later which is used.
 - **Rehearse without recording** (`Take(..., record=False)`) until the marks come out clean, then record.
 - **Waits belong in the take.** `take.wait_for(...)` marks when a history is sampled or lanes have filled from a far
   station; the cut speeds the wait up afterwards. Do not hide a wait by cutting it out if the line talks about it.
+- **Two changes on one frame** are asked ahead and made by the console at their moment (`at_ms`; the head of
+  `scripts/take.py` has the pattern), where two `take.do` calls would land a call's length apart.
 - **Start fresh for a long take.** The console's 3D drawing has degraded over long sessions; a restart
   (`../cockpit-agent/scripts/launch.sh PROFILE --restart --sampled`) cures it, but turns Motion off and drops kinds made
   on the way and pinned lanes, so save first (`snapshot.py`) and restore after, and tell the person Motion is off.
@@ -113,13 +118,15 @@ never written down.
   recording starts, `take.gesture(plan)` during it. Make the movement readable at video size: several joints, a gesture
   with a shape (a look, a bow, a nod), not twenty ticks of one servo. Decide the last physical frame on purpose: an arm
   released while leaning falls, which is not an ending anyone wants on film.
-- A take leaves the console as it ends, for looking at. `take.start()` saved the state before it in `TAKE/before`;
-  put it back with `snapshot.py restore` when done.
+- A take leaves the console as it ends, for looking at, and prints the change it began at: put the console back
+  with `../cockpit-agent/scripts/cockpit.py back N` when done. `take.start()` also saved the state in `TAKE/before`,
+  for a console that was restarted in between (`snapshot.py restore TAKE/before`).
 
 ### 5. Look at the take
 
 `sheet.py TAKE/screen.mp4 sheet.jpg --marks TAKE` puts a frame at every mark on one picture. Check each step shows,
-nothing foreign is in frame, the cameras have a picture, and read the marks for `REFUSED`, `STOPPED` or `NOT within`.
+nothing foreign is in frame, the cameras have a picture, and read the marks for `REFUSED`, `NOT ALL DONE`, `STOPPED`
+or `NOT within`.
 The picture shows a step a little after its mark (about 0.6 s where this was built; `take.py lag TAKE 'k2 '` measures
 it on a step that changes the screen at once). A take with a flaw in one stretch is often still the take: cut round it.
 
@@ -205,3 +212,7 @@ during the first video, and the footage was better for it.
 - `references/sound.md` - voice, music and effect models, settings and prompt patterns; levels; fitting a bed.
 - `references/ffmpeg.md` - what the scripts do with ffmpeg and why, and the traps met on the way. Read before
   changing a filter graph or when an encode misbehaves.
+
+The two scripts that talk to the console (`take.py`, `capture.py`) were brought up to build 6d8ce55 on 2026-12-11
+and rehearsed there without recording (`record=False`) on a sample station. No screen was recorded and nothing was
+cut, voiced or mixed for that revision: everything from "Find the window" on stands as it was learned on 2026-12-03.

@@ -2,9 +2,10 @@
 """A site's servos as a table, read before every move and after every stop: who holds, how warm, how loaded, and
 whether the console would take a move at all.
 
-    servos.py [ROBOT_LABEL ...] [--profile P] [--site ID|LABEL] [--samples 3] [--every 0.4]
+    servos.py [ROBOT_LABEL ...] [--profile P] [--site ID|LABEL] [--samples 3] [--every 0.4] [--turns]
 
 With no label every bus of the site is shown; with labels ("lamp", "follower") only those robots' buses.
+--turns adds, for each joint, which way more ticks move it on the bench, in the console's words.
 --samples N reads N times and prints the middle reading of each number, naming any single reading that stood far from
 it: these servos now and then answer one frame with a wrong temperature or position, and a plan must not be made (or
 abandoned) on one reading.
@@ -24,7 +25,7 @@ WARM_C = 45
 
 def read(console, site=None):
     """One site's servos.list entry: the named site (id or label), the console's own, or the first."""
-    sites = console.ask('servos.list')['sites']
+    sites = console.full('servos.list', wide=True)['sites']
     name = site or console.site
     wanted = console.site_id(name) if name else None
     found = [s for s in sites if wanted in (None, s['id'])]
@@ -39,7 +40,7 @@ def one_site(console, site=None):
     name = site or console.site
     if name:
         return console.site_id(name)
-    sites = console.ask('servos.list')['sites']
+    sites = console.full('servos.list', wide=True)['sites']
     if len(sites) > 1:
         raise SystemExit(f"several sites are attached ({', '.join(s['id'] for s in sites)}): say which with --site (or \"site\" in the file)")
     if not sites:
@@ -57,6 +58,31 @@ def bus_of(site, serial):
     if not found:
         raise SystemExit(f"no bus {serial} on {site['id']}: there are {[b['serial'] for b in site['buses']]}")
     return found[0]
+
+
+def motor_of(key, bus):
+    """A motor's id from what a file or a command line calls it: its id, or its joint's name as the console has it
+    ('shoulder'), exactly or in any case."""
+    key = str(key)
+    if key.lstrip('-').isdigit():
+        return int(key)
+    for same in (lambda a, b: a == b, lambda a, b: a.lower() == b.lower()):
+        found = [m['id'] for m in bus['motors'] if m.get('name') and same(m['name'], key)]
+        if len(found) == 1:
+            return found[0]
+    raise SystemExit(f"no joint {key!r} on {bus.get('label') or bus['serial']}: it has "
+                     + ', '.join(f"{m['id']} {m.get('name') or '(no name)'}" for m in bus['motors']))
+
+
+def posed(result, bus):
+    """A servos.pose answer by motor id. The console names each joint by its name where the bench has a description
+    for it and by its motor's id where it has not; a script keeps to ids. {'from', 'asked', 'settled'} are id to ticks,
+    'peak' the highest current any joint reported and 'hot' the warmest servo, both in the console's units."""
+    ids = {str(m.get('name') or m['id']): m['id'] for m in bus['motors']}
+    by_id = lambda said: {ids.get(name, name): value for name, value in (said or {}).items()}
+    return {'from': by_id(result.get('from')), 'asked': by_id(result.get('asked')), 'settled': by_id(result.get('settled')),
+            'peak': max((result.get('peakCurrentMa') or {}).values(), default=0), 'hot': result.get('hottestC') or 0,
+            'others': result.get('otherMoved') or [], 'took': (result.get('tookMs') or 0) / 1000, 'nudges': result.get('nudges', 0)}
 
 
 def cannot_move(site, motor):
@@ -85,7 +111,18 @@ def cannot_move(site, motor):
     return why
 
 
-def table(console, labels=(), site=None, samples=1, every=0.4):
+def joint_of(motor):
+    """A motor's joint as the console names it ('shoulder'); its number where the bench has no description for it."""
+    return str(motor.get('name') or motor.get('joint') or '-')
+
+
+def degrees_of(motor):
+    """Where the joint stands in degrees by the robot's description; '-' where the console has no angle for it."""
+    angle = (motor.get('byDescription') or {}).get('angleDeg')
+    return '-' if angle is None else f'{angle:.1f}'
+
+
+def table(console, labels=(), site=None, samples=1, every=0.4, turns=False):
     readings = []
     for index in range(max(1, samples)):
         if index:
@@ -99,12 +136,12 @@ def table(console, labels=(), site=None, samples=1, every=0.4):
     wanted = None
     if labels:
         wanted = {console.bus(label, now['id']) for label in labels}
-    robots = {r['key'][4:].split('|')[0]: r['label'] for r in console.site_of(now['id'])['robots']}
     for bus in now['buses']:
         if wanted is not None and bus['serial'] not in wanted:
             continue
-        print(f"\n{robots.get(bus['serial'], 'no robot')}: bus {bus['serial']} on {bus['port']}, {bus['voltageV']} V")
-        print('  id  joint  position  goal   range         torque  cur   C    V     status')
+        print(f"\n{bus.get('label') or 'no robot'}: bus {bus['serial']} on {bus['port']}, {bus['voltageV']} V")
+        width = max([5] + [len(joint_of(m)) for m in bus['motors']])
+        print(f"  id  {'joint':<{width}}  position  deg     goal   range         torque  cur   C    V     status")
         for motor in bus['motors']:
             series = {}
             for reading in readings:
@@ -126,10 +163,13 @@ def table(console, labels=(), site=None, samples=1, every=0.4):
             if near:
                 notes.append('within one step of an end of its range')
             torque = {True: 'HOLDS ', False: 'free  '}.get(motor['torque'], '?     ')
-            print(f"  {motor['id']:<3} {str(motor.get('joint') or '-'):<6} {number(middle.get('position', motor['position'])):<9} {number(motor['goal']):<6} {span:<13} "
+            print(f"  {motor['id']:<3} {joint_of(motor):<{width}}  {number(middle.get('position', motor['position'])):<9} {degrees_of(motor):<7} {number(motor['goal']):<6} {span:<13} "
                   f"{torque}  {number(middle.get('currentMa')):<5} {number(middle.get('temperatureC')):<4} {number(motor['voltageV'], '{}'):<5} {motor['status']}"
                   + (('   ! ' + '; '.join(notes)) if notes else ''))
-        holding = [m['id'] for m in bus['motors'] if m['torque']]
+        if turns:
+            for motor in bus['motors']:
+                print(f"  {joint_of(motor)}: {motor.get('turns') or 'the console has not drawn this robot, and says no direction'}")
+        holding = [joint_of(m) for m in bus['motors'] if m['torque']]
         if holding:
             print(f'  holding: {holding}. They stay so until servos.release; a held joint that leans falls when it is let go.')
     if now['motion'] != 'allowed':
@@ -140,9 +180,9 @@ def table(console, labels=(), site=None, samples=1, every=0.4):
 def main(argv):
     if '-h' in argv or '--help' in argv:
         raise SystemExit(__doc__)
-    labels, said = flags(argv, valued=('--profile', '--site', '--samples', '--every'))
-    console = Console(said.get('--profile'), said.get('--site'))
-    table(console, labels, said.get('--site'), int(said.get('--samples', 1)), float(said.get('--every', 0.4)))
+    labels, said = flags(argv, valued=('--profile', '--site', '--samples', '--every'), switches=('--turns',))
+    console = Console(said.get('--profile'), said.get('--site'), caller='servos.py')
+    table(console, labels, said.get('--site'), int(said.get('--samples', 1)), float(said.get('--every', 0.4)), bool(said.get('--turns')))
 
 
 if __name__ == '__main__':

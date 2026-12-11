@@ -93,7 +93,7 @@ def find(project, said):
     from cockpit import Console
     project = Path(project)
     project.mkdir(parents=True, exist_ok=True)
-    console = Console(said.get('--profile'))
+    console = Console(said.get('--profile'), caller='capture.py')
     fps = int(said.get('--fps', 60))
     offered = screens()
     if not offered:

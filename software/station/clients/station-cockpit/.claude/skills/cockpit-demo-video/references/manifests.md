@@ -108,7 +108,7 @@ the cut needs it. `cut.py CUT.json` prints the table.
  "lag": 0.6, "margin": 0.1, "last": {"before_end": 1.0},
  "captions": [
    {"name": "c1", "mark": "c1 ", "tag": "views_camera"},
-   {"name": "c2", "mark": "c2 ", "shift": 1.4, "tag": "bench_apply"},
+   {"name": "c2", "mark": "c2 ", "shift": 1.4, "tag": "bench_place"},
    {"name": "m1", "source": 0.7, "tag": "console_describe"},
    {"name": "x3b", "mark": "k5c ", "text": "72% CPU, 53 °C", "tag": "recorded"},
    {"name": "w5", "mark": "w5 ", "motion": true, "tag": "servos_pose"},
@@ -212,8 +212,9 @@ link's name. A link with no time of its own starts `after` (0.3) seconds after t
 **capture.json** (`capture.py find`): `{"screen": N, "crop": [w, h, left, top], "fps", "bitrate", "app", "scale",
 "match_error"}`. Set `"app": null` to stop a take from bringing the console to the front.
 
-**takes/NAME/marks.json** (`take.py`): `{"marks": [[seconds, "what"], ...], "recorded", "capture", "lag"}`.
-`before/` beside it is the console's state when the take started, as `snapshot.py` saves it.
+**takes/NAME/marks.json** (`take.py`): `{"marks": [[seconds, "what"], ...], "recorded", "capture", "lag", "began"}`.
+`began` is the number of the console's latest change when the take started (`cockpit.py back N` goes back to it), and
+`before/` beside it is the console's state then, as `snapshot.py` saves it, for after a restart.
 
 **captions.json**: `[{"name", "clip", "from", "to", "text", "tag", "speed"?, "motion"?, "voice"?}]`, `from`/`to` in the
 recording's time. **moves.json**: `[{"clip", "at", "what"}]`. Both may be edited by hand, but `captions.py` rewrites a
@@ -265,8 +266,8 @@ HOME = {'column': [weighted(BENCH, 3), {'kind': 'signals'}, {'kind': 'timeline'}
 
 with Take('/path/to/project/takes/tour-1', profile='/path/to/profile') as take:
     c = take.console
-    arm = c.robot('lamp')['key']       # by label, never a written-down key; the label must fit one robot only
-                                       # (a word two robots share, such as a role, is refused: read robots.list)
+    ARM = {'robot': 'Lamp'}            # by the label the screen shows, never a written-down key; a label two robots
+                                       # of a site share is refused with their keys (`cockpit.py keys` lists them)
     c.ask('layout.set', HOME)                                # pre-roll: the opening screen
     c.ask('views.camera', {'camera': 'main', 'orbit': orbit([at(30, 34, 1.0)], travel=0)})
     take.start('recording: the bench as the station says it')
@@ -275,11 +276,12 @@ with Take('/path/to/project/takes/tour-1', profile='/path/to/profile') as take:
         [at(30, 34, 1.0), at(-60, 22, 0.8), at(-150, 30, 0.85), at(-240, 34, 0.9), at(-330, 34, 1.0)], travel=2.6)}))
     take.until(17)
     take.do('c2 crane over the arm', ('views.camera', {'camera': 'main', 'orbit': orbit(
-        [at(20, 8, 0.75, target={'robot': arm}), at(20, 62, 0.75, target={'robot': arm})], travel=4.5, dwell=0.6)}))
+        [at(20, 8, 0.75, target=ARM), at(20, 62, 0.75, target=ARM)], travel=4.5, dwell=0.6)}))
     take.until(25)
     take.do('c3 back out to the bench', ('views.camera', {'camera': 'main', 'orbit': orbit([at(30, 34, 1.0)], travel=3)}))
     take.hold(5)
 ```
 
-An orbit of several points needs a `dwell` above zero (the `orbit` builder sees to it), and a screenshot taken during a
-glide waits for the screen to settle unless told not to; `../cockpit-agent` has the rest of what the console expects.
+The `orbit` builder makes an orbit that is walked once and rests at its end (the console's own default goes round for
+good); the camera first glides to the orbit's first point over `travel`. A screenshot taken during a glide waits up to
+3 s for the latest change unless told not to; `../cockpit-agent` has the rest of what the console expects.

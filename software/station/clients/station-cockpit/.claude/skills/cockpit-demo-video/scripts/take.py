@@ -9,8 +9,8 @@ As a library, in a take script of your own:
     from take import Take, at, orbit, weighted
 
     with Take('PROJECT/takes/tour-3', profile='/path/to/profile', site='bench-a-lan') as take:
-        lamp = take.console.robot('lamp')['key']                  # by label: no key is ever written down
-        # Pre-roll, not recorded: the console as the take must find it.
+        # Pre-roll, not recorded: the console as the take must find it. A robot, a joint and a station camera are
+        # named by their labels ('Lamp', 'shoulder', 'Camera 1'): no key is ever written down.
         take.console.ask('layout.set', HOME)
         take.start('recording: the bench as the station says it')  # brings the console to the front, starts the recorder
         take.hold(3)
@@ -22,15 +22,22 @@ As a library, in a take script of your own:
     # leaving the block writes marks.json and stops the recorder, also when the script fails half-way
 
 Give every step a mark that starts with a short name of its own ("c1 ", "k5b "): captions.py finds a step by how its
-mark starts. A refusal is marked with the console's words ("... REFUSED ...") and the take goes on, because a take with
-one refused call is still worth looking at; read the marks before using it.
+mark starts. A refusal is marked with the console's words ("... REFUSED ...") and so is anything a call was taken with
+but could not do ("... NOT ALL DONE ...": an orbit aimed at a robot the bench has not), and the take goes on, because
+a take with one such call is still worth looking at; read the marks before using it.
+
+Two changes that must land together, or a second apart to the frame, are asked ahead of their moment and made by the
+console itself (cockpit-agent's recipes, "Landing changes on a beat"): `take.console.call(method, params, at_ms=…)`,
+then `take.until(t)` and `take.mark('c4 …')` at that moment, since `take.do` marks when a call is answered.
 
     take.py lag TAKE_DIR [MARK_PREFIX]     how long after a mark its step shows in the picture (about 0.6 s here)
     take.py marks TAKE_DIR                 the marks, with picture times
 
 What a take does not do: it never restarts the console, never turns Motion on (only a person does), and puts nothing
-back afterwards. The console is left as the take ends it so that it can be looked at; put it back with the saved
-snapshot (cockpit-agent's snapshot.py restore TAKE_DIR/before). Anything that moves an arm goes through the
+back afterwards. The console is left as the take ends it so that it can be looked at; put it back with the number the
+take prints at its end (cockpit-agent's `cockpit.py back N`: the change the console stood at when the take began,
+kept in marks.json as "began"). TAKE_DIR/before holds a snapshot too, for a console that was restarted since
+(snapshot.py restore TAKE_DIR/before). Anything that moves an arm goes through the
 cockpit-motion skill: `take.motion` is its gesture module, and `take.gesture(plan)` runs one of its plans with this
 take's marks.
 """
@@ -56,7 +63,7 @@ class Take:
             raise SystemExit(f'{self.out} already holds a take: give this one a folder of its own')
         self.out.mkdir(parents=True, exist_ok=True)
         self.project = Path(project) if project else self.out.parent.parent
-        self.console = console or Console(profile, site)
+        self.console = console or Console(profile, site, caller='take')
         self.record, self.snapshot = record, snapshot
         self.capture = load(self.project / 'capture.json') if record else None
         self.marks, self.t0, self.rec, self.extra = [], None, None, {}
@@ -87,21 +94,23 @@ class Take:
     def do(self, what, *calls):
         """Calls sent together for one step, marked as one once they are answered. Each is (method, params) or
         (site, method, params). Returns the answers."""
-        answers, bad = [], []
+        answers, bad, short = [], [], []
         for call in calls:
             site, method, params = call if len(call) == 3 else (None, *call)
             answer = self.console.call(method, params, site)
             answers.append(answer)
             if not answer.get('ok'):
                 bad.append(f"{method}: {json.dumps(answer.get('error'))[:200]}")
-        self.mark(what + (f"  REFUSED {'; '.join(bad)}" if bad else ''))
+            short += [f'{method}: {problem}'[:200] for problem in (answer.get('result') or {}).get('problems') or []]
+        self.mark(what + (f"  REFUSED {'; '.join(bad)}" if bad else '') + (f"  NOT ALL DONE {'; '.join(short)}" if short else ''))
         return answers
 
     def keep_trying(self, what, call, within=10.0):
-        """A call the console cannot take yet (a site just added is not known for a moment): asked until it is taken."""
+        """A call the console cannot take yet (a site just added is still connecting): asked until it is taken.
+        Returns the last answer."""
         site, method, params = call if len(call) == 3 else (None, *call)
         taken = self.console.keep_trying(method, params, site, within=within)
-        self.mark(what + ('' if taken else f'  REFUSED for {within:g} s'))
+        self.mark(what + ('' if taken.get('ok') else f"  REFUSED for {within:g} s: {json.dumps(taken.get('error'))[:200]}"))
         return taken
 
     def wait_for(self, what, test, within=30.0, every=0.4):
@@ -136,13 +145,17 @@ class Take:
 
     # The recording.
     def start(self, what='recording', settle=3.0):
-        """Ends the pre-roll: saves how the console stands, brings it to the front, lets the screen settle, starts the
-        recorder and the clock."""
+        """Ends the pre-roll: notes the change the console stands at and saves how it stands, brings it to the front,
+        lets the screen settle, starts the recorder and the clock."""
+        try:
+            self.extra['began'] = self.console.change()
+        except Exception as error:  # a take is not lost for it
+            print(f'the change the console stands at was not read: {error}')
         if self.snapshot:
             try:
                 import snapshot
-                snapshot.save(self.console, self.out / 'before')
-            except Exception as error:  # a take is not lost for a snapshot
+                snapshot.save(self.console, self.out / 'before', over=True)
+            except (Exception, SystemExit) as error:  # a take is not lost for a snapshot
                 print(f'the console was not saved before the take: {error}')
         if self.record:
             app = self.capture.get('app')
@@ -170,10 +183,12 @@ class Take:
                 self.rec.kill()
             self.rec = None
         save(self.out / 'marks.json', {'marks': self.marks, 'recorded': self.record, 'capture': self.capture, 'lag': LAG, **self.extra})
-        refused = [what for _, what in self.marks if 'REFUSED' in what or 'STOPPED' in what or 'NOT within' in what or what.startswith('FAILED')]
+        refused = [what for _, what in self.marks if 'REFUSED' in what or 'NOT ALL DONE' in what or 'STOPPED' in what or 'NOT within' in what or what.startswith('FAILED')]
         print(f"{len(self.marks)} marks in {self.out / 'marks.json'}" + (f'; {len(refused)} to read before using this take:' if refused else ''))
         for what in refused:
             print(f'  ! {what[:240]}')
+        if 'began' in self.extra:
+            print(f"the console is left as the take ended it; `cockpit.py back {self.extra['began']}` puts it back as it stood when the take began")
         self.t0 = None
 
 
@@ -187,7 +202,7 @@ def lag(take_dir, prefix=None, window=2.5):
     for t, what in marks[1:]:
         if prefix is not None and not what.startswith(prefix):
             continue
-        if what == 'end' or 'REFUSED' in what:
+        if what == 'end' or 'REFUSED' in what or 'NOT ALL DONE' in what:
             continue
         a, fps, w, h = max(0.0, t - 0.5), 30, 320, 180
         raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{a:.3f}', '-t', f'{window + 0.5:.3f}', '-i', str(take_dir / 'screen.mp4'),

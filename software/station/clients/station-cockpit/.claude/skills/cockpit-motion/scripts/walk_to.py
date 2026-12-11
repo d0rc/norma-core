@@ -7,7 +7,8 @@ that should look good is gesture.py's work.
                [--per-call 3] [--calls 6] [--speed 60] [--acceleration 6] [--torque 300]
                [--stop-current 40] [--hot 45] [--short 8] [--close 6]
 
-TARGETS is JSON, motor to ticks: '{"2": <ticks>, "3": <ticks>}'. --start takes them from a gesture.py --marks file
+TARGETS is JSON, joint to ticks: '{"shoulder": <ticks>, "elbow": <ticks>}', a joint by the name the console gives it
+(servos.py prints them) or by its motor's id. --start takes them from a gesture.py --marks file
 instead: the start pose of the plan that stopped, every joint it named. Without --go it prints the first call it would
 make and sends nothing. With --go it needs Motion allowed by a person.
 With several sites attached, --site must name one.
@@ -38,17 +39,16 @@ def main(argv):
                                      '--stop-current', '--hot', '--short', '--close', '--start'), switches=('--go',))
     if len(rest) != (1 if said.get('--start') else 2):
         raise SystemExit(__doc__)
-    console = Console(said.get('--profile'))
-    if said.get('--start'):
-        kept = json.load(open(said['--start']))
-        target = {int(i): int(v) for i, v in kept['start'].items()}
-        site_id = servos.one_site(console, said.get('--site') or kept.get('site'))
-    else:
-        target = {int(i): int(v) for i, v in json.loads(rest[1]).items()}
-        site_id = servos.one_site(console, said.get('--site'))
+    console = Console(said.get('--profile'), caller='walk_to.py')
+    kept = json.load(open(said['--start'])) if said.get('--start') else None
+    site_id = servos.one_site(console, said.get('--site') or (kept or {}).get('site'))
     per_call, close = int(said.get('--per-call', 3)), int(said.get('--close', 6))
     stop_current, hot, short_by = float(said.get('--stop-current', 40)), float(said.get('--hot', 45)), int(said.get('--short', 8))
     bus = console.bus(rest[0], site_id)
+    wired = servos.bus_of(servos.read(console, site_id), bus)
+    asked = kept['start'] if kept else json.loads(rest[1])
+    target = {servos.motor_of(i, wired): int(v) for i, v in asked.items()}
+    name = {m['id']: servos.joint_of(m) for m in wired['motors']}
     stopped, there, before = None, False, None
     calls = int(said.get('--calls', 6))
     for call in range(calls):
@@ -65,7 +65,7 @@ def main(argv):
                 raise SystemExit(f'joint {i}: {target[i]} is not inside its calibrated range {limits} with the console\'s 8-tick margin')
         at = {i: motors[i]['position'] for i in target}
         far = max(abs(target[i] - at[i]) for i in target)
-        print(f'call {call + 1}: at {at}, farthest {far} ticks from the target; motion {site["motion"]}')
+        print(f'call {call + 1}: at {{{", ".join(f"{name[i]}: {at[i]}" for i in at)}}}, farthest {far} ticks from the target; motion {site["motion"]}')
         if far <= close:
             there = True
             print('there')
@@ -91,18 +91,18 @@ def main(argv):
             print('  STOPPED:', stopped)
             break
         result = answer['result']
-        print('  ' + result.get('said', ''))
-        peak = max(j['peakCurrent'] for j in result['joints'])
-        warm = max(j['temperatureC'] for j in result['joints'])
-        short = {j['motor']: j['settled'] - j['to'] for j in result['joints'] if abs(j['settled'] - j['to']) > short_by}
+        print('  ' + result.get('words', '').split('\n')[0])
+        went = servos.posed(result, wired)
+        peak, warm = went['peak'], went['hot']
+        short = {name[i]: went['settled'][i] - poses[-1][i] for i in target if abs(went['settled'][i] - poses[-1][i]) > short_by}
         print(f'  peak current {peak}, {warm} C' + (f', short of the last pose by {short}' if short else ''))
-        if peak >= stop_current or warm >= hot or result['otherMoved'] or short:
-            stopped = f'outside the plan: peak current {peak} (stop {stop_current:g}), {warm} C (stop {hot:g}), others moved {result["otherMoved"]}, short {short or "none"}'
+        if peak >= stop_current or warm >= hot or went['others'] or short:
+            stopped = f'outside the plan: peak current {peak} (stop {stop_current:g}), {warm} C (stop {hot:g}), others moved {went["others"]}, short {short or "none"}'
             print('  STOPPED, holding here:', stopped)
             break
         time.sleep(1)
     site = servos.read(console, site_id)
-    print('now', {m['id']: (m['position'], {True: 'HOLDS', False: 'free'}.get(m['torque'], '?')) for m in servos.bus_of(site, bus)['motors']})
+    print('now', {servos.joint_of(m): (m['position'], {True: 'HOLDS', False: 'free'}.get(m['torque'], '?')) for m in servos.bus_of(site, bus)['motors']})
     if stopped:
         sys.exit(1)
     if not there:

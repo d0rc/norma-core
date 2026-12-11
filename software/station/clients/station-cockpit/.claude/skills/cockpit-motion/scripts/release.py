@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Lets go of named motors of one robot, one at a time, and reads them a second later.
+"""Lets go of named joints of one robot, one at a time, and reads them a second later.
 
-    release.py ROBOT_LABEL MOTOR [MOTOR ...] --rests [--start MARKS.json] [--profile P] [--site ID|LABEL]
+    release.py ROBOT_LABEL JOINT [JOINT ...] --rests [--start MARKS.json] [--profile P] [--site ID|LABEL]
+
+A JOINT is the name the console gives it ('wrist'; servos.py prints them) or its motor's id.
 
 A released joint goes where gravity takes it. So this asks for --rests, your word that you have looked and the
 joints stand in a pose the robot rests in by itself (in practice: the pose it stood in, torque off, before you
@@ -28,12 +30,14 @@ def main(argv):
         raise SystemExit(__doc__)
     if not said.get('--rests'):
         raise SystemExit('--rests is your word that the joints stand in a pose the robot rests in by itself; look first (servos.py, a camera)')
-    console = Console(said.get('--profile'))
+    console = Console(said.get('--profile'), caller='release.py')
     site_id = servos.one_site(console, said.get('--site'))
     bus = console.bus(rest[0], site_id)
-    motors = [int(m) for m in rest[1:]]
     site = servos.read(console, site_id)
-    now = {m['id']: m for m in servos.bus_of(site, bus)['motors']}
+    wired = servos.bus_of(site, bus)
+    motors = [servos.motor_of(m, wired) for m in rest[1:]]
+    now = {m['id']: m for m in wired['motors']}
+    name = {m['id']: servos.joint_of(m) for m in wired['motors']}
     unknown = sorted(set(motors) - set(now))
     if unknown:
         raise SystemExit(f'{rest[0]} has no motor {unknown}: it has {sorted(now)}')
@@ -45,10 +49,10 @@ def main(argv):
         missing = [i for i in motors if i not in start]
         if away or missing:
             raise SystemExit(f'not at the start pose: {away or ""} {"no start for " + str(missing) if missing else ""}. Walk home first (walk_to.py).')
-    print('before: ' + ', '.join(f"motor {i} at {now[i]['position']} {'HOLDS' if now[i]['torque'] else 'free'}" for i in motors))
+    print('before: ' + ', '.join(f"{name[i]} (motor {i}) at {now[i]['position']} {'HOLDS' if now[i]['torque'] else 'free'}" for i in motors))
     holding = gesture.release(console, bus, motors, print, site_id)
     after = {m['id']: m for m in servos.bus_of(servos.read(console, site_id), bus)['motors']}
-    print('a second later: ' + ', '.join(f"motor {i} at {after[i]['position']} {'HOLDS' if after[i]['torque'] else 'free'}"
+    print('a second later: ' + ', '.join(f"{name[i]} (motor {i}) at {after[i]['position']} {'HOLDS' if after[i]['torque'] else 'free'}"
                                          + (f" (moved {after[i]['position'] - now[i]['position']:+d})" if None not in (after[i]['position'], now[i]['position']) else '')
                                          for i in motors))
     if holding:

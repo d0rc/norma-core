@@ -1,30 +1,38 @@
 #!/usr/bin/env python3
 """Calls a running NormaCore Cockpit's agent link from a script, with the helpers every script ended up writing:
-finding a robot or a camera by its label, waiting for the link and for a site's history, the console's own picture of
-its window, and the small builders for viewpoints, orbits and weighted components.
+waiting for the link and for a site's history, waiting for a change to be on the screen, going back to where the
+console stood, the console's own picture of its window or of one panel, and the small builders for viewpoints,
+orbits and weighted components.
 
 As a library:
     sys.path.insert(0, '<this folder>')
     from cockpit import Console, at, orbit, weighted
     c = Console(profile='/path/to/profile', site='bench-a-lan')
-    lamp = c.robot('lamp')['key']                        # by label, never a key written down
-    c.ask('views.camera', {'camera': 'main', 'orbit': orbit([at(20, 15, 0.8, target={'robot': lamp})], travel=4)})
+    began = c.change()                                   # the number to go back to: c.back(began)
+    c.ask('views.camera', {'camera': 'main', 'orbit': orbit([at(20, 15, 0.8, target={'robot': 'Lamp'})], travel=4)})
+    c.done()                                             # until that change is drawn and at rest
 
 As a command (the answer on one line of JSON; exit 1 when the console refused):
-    cockpit.py [--profile DIR] [--site ID|LABEL] METHOD [JSON]
-    cockpit.py [--profile DIR] keys                      every site: its robots, cameras, lanes, views, defined kinds
+    cockpit.py [--profile DIR] [--site ID|LABEL] METHOD [JSON] [--full]
+    cockpit.py [--profile DIR] keys                      every site: its robots, joints, cameras, lanes, views, defined kinds
     cockpit.py [--profile DIR] wait [--sampled] [--timeout S]
-    cockpit.py [--profile DIR] shot FILE [--scale 0.5] [--format jpeg|png] [--no-settle]   format from FILE's extension
-    cockpit.py [--profile DIR] blank                     exit 3 when the canvas draws nothing (shot says so too)
+    cockpit.py [--profile DIR] shot FILE [--panel NAME] [--site S] [--scale 0.5] [--format jpeg|png] [--no-settle]
+    cockpit.py [--profile DIR] change                    the latest change's number: what `back N` goes back to
+    cockpit.py [--profile DIR] back N                    console.restore to change N, and what it put back
 
+--full adds "detail": "full" to a read: every read answers a short summary in words unless asked for more.
 The profile is where the console keeps agent.json (the link's address and token): --profile, or COCKPIT_USER_DATA, or
 the app's own folder. Nothing here writes the token anywhere.
 """
 import base64, json, os, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
-# The console waits 15 s for a method's answer, 30 s for servos.move and 150 s for servos.pose; a caller waits a little longer.
-ANSWER_S = {'servos.move': 35, 'servos.pose': 160, 'console.settle': 35}
+# The console waits 15 s for a method's answer and longer for the ones below (shared/agent-methods.ts, answerMsOf);
+# a caller waits a little longer than the console does. console.wait is as long as it is asked to wait, and 5 s more.
+ANSWER_S = {'servos.move': 35, 'servos.pose': 160, 'cameras.format': 30, 'dogzilla.action': 50, 'dogzilla.stop': 50}
+WAIT_MOST_S = 120
+# Methods that refuse a call that names a site (known issues): they are sent without one, whatever the Console is for.
+NO_SITE = ('library.list',)
 
 
 class Refused(Exception):
@@ -77,9 +85,9 @@ def default_profile():
 
 
 def at(azimuth, elevation, distance, *, target=None, name=None, lens=None):
-    """One viewpoint of an orbit. `target` is {'robot': key} or {'at': {'x', 'y', 'z'}}; the bench's middle where none is said.
-    The three after the numbers go by name only: a label passed in the target's place is taken as a robot's key, and
-    the console accepts a key that names no robot without a word (the view then looks at the bench's middle)."""
+    """One viewpoint of an orbit. `target` is {'robot': label or key}, with 'link' for one of its links, or
+    {'at': {'x', 'y', 'z'}}; the bench's middle where none is said. The three after the numbers go by name only.
+    A robot the bench has not is looked at as the bench's middle, and the answer's `problems` says so: read them."""
     point = {'azimuth': azimuth, 'elevation': elevation, 'distance': distance}
     for key, value in (('target', target), ('name', name), ('lens', lens)):
         if value is not None:
@@ -87,11 +95,11 @@ def at(azimuth, elevation, distance, *, target=None, name=None, lens=None):
     return point
 
 
-def orbit(points, travel, dwell=0.05, loop=False, repeat='once'):
-    """An orbit the camera walks once and rests at the end of. With several points the dwell is never 0: the console
-    takes dwell 0 to mean "hold the first point for good" (see references/known-issues.md). The walk's clock starts
-    at once, together with the glide from the present view, so make the first point the view the camera has now."""
-    return {'points': points, 'dwell': dwell if len(points) > 1 else 0, 'travel': travel, 'loop': loop, 'repeat': repeat}
+def orbit(points, travel, dwell=0, loop=False, repeat='once'):
+    """An orbit the camera walks once and rests at the end of: `travel` seconds between two points, `dwell` at each.
+    The console's own defaults are the other way (8 s at each point, round and round for good), which is why this is
+    here. The camera first glides from where it is to the first point, over `travel`, and the walk begins there."""
+    return {'points': points, 'dwell': dwell, 'travel': travel, 'loop': loop, 'repeat': repeat}
 
 
 def weighted(component, weight, **more):
@@ -99,25 +107,13 @@ def weighted(component, weight, **more):
     return {**component, 'weight': weight, **more}
 
 
-def picture_blank(path):
-    """Whether a picture of the console shows a canvas that draws nothing: everything under the top bar dark. That is
-    what a known bug looks like (a 3D view brought back after a minute out of the layout: references/known-issues.md),
-    and the console itself reports nothing wrong then. None where Pillow is not there to look with."""
-    try:
-        from PIL import Image
-    except ImportError:
-        return None
-    picture = Image.open(path).convert('L')
-    area = picture.crop((0, int(picture.height * 0.1), picture.width, picture.height))
-    lit = sum(1 for value in area.getdata() if value > 70)
-    return lit < 0.005 * area.width * area.height  # a drawn console measured 0.08 and more, a blank one 0
-
-
 class Console:
-    def __init__(self, profile=None, site=None):
-        """`site` is a site's id or its label; calls go to it unless they name another. None: the console's first site."""
+    def __init__(self, profile=None, site=None, caller='cockpit.py'):
+        """`site` is a site's id or its label; calls go to it unless they name another, and reads tell of it alone.
+        None: the console's first site for a call about one, and every site for a read.
+        `caller` is the name the console's tray shows for these calls."""
         self.profile = Path(profile or os.environ.get('COCKPIT_USER_DATA') or default_profile())
-        self.site = site
+        self.site, self.caller = site, caller
         self._ids = {}
 
     def link(self):
@@ -127,11 +123,17 @@ class Console:
             raise SystemExit(f'no agent link at {file}: the console has to be running on this profile (launch.sh starts it)')
         return json.load(open(file))
 
-    def call(self, method, params=None, site=None, timeout=None):
-        """One method. The answer as the console gave it: {'ok': True, 'result': ...} or {'ok': False, 'error': {...}}."""
+    def call(self, method, params=None, site=None, timeout=None, at_ms=None, wide=False):
+        """One method. The answer as the console gave it: {'ok': True, 'result': ..., 'console': {nowMs, change, drawn}}
+        or {'ok': False, 'error': {...}, 'console': ...}. `at_ms` holds a change for that moment of the console's clock.
+        `wide` sends no site, also from a Console made for one: a read then tells of every site."""
         body = {'method': method, 'params': params}
-        if site or self.site:
+        if (site or self.site) and not wide and method not in NO_SITE:
             body['site'] = self.site_id(site or self.site)
+        if at_ms is not None:
+            body['atMs'] = at_ms
+        if timeout is None and method == 'console.wait':
+            timeout = min((params or {}).get('timeout', 5), WAIT_MOST_S) + 10
         return self._post(body, timeout or ANSWER_S.get(method, 20))
 
     def site_id(self, name):
@@ -147,8 +149,8 @@ class Console:
 
     def _post(self, body, timeout):
         link = self.link()
-        request = urllib.request.Request(link['url'] + '/rpc', data=json.dumps(body).encode(),
-                                         headers={'authorization': f"Bearer {link['token']}", 'content-type': 'application/json'})
+        request = urllib.request.Request(link['url'] + '/rpc', data=json.dumps(body).encode(), headers={
+            'authorization': f"Bearer {link['token']}", 'content-type': 'application/json', 'x-cockpit-caller': self.caller})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.load(response)
@@ -160,15 +162,22 @@ class Console:
         except Exception as error:  # nothing listening, or no answer in time
             return {'ok': False, 'error': {'message': f'no answer from the console: {error}'}}
 
-    def ask(self, method, params=None, site=None, timeout=None):
+    def ask(self, method, params=None, site=None, timeout=None, at_ms=None, wide=False):
         """One method's result, or Refused with the console's own words."""
-        answer = self.call(method, params, site, timeout)
+        answer = self.call(method, params, site, timeout, at_ms, wide)
         if not answer.get('ok'):
             raise Refused(method, answer.get('error'))
         return answer.get('result')
 
+    def full(self, method, site=None, wide=False, **narrowed):
+        """A read in full ("detail": "full"), narrowed by robot=, joint=, camera= and the like where the read takes them.
+        Without it every read answers a few lines of words and only what a next call names. A Console made for one
+        site reads that site alone; `wide=True` reads every site."""
+        return self.ask(method, {'detail': 'full', **narrowed}, site, wide=wide)
+
     def keep_trying(self, method, params=None, site=None, within=10.0, every=0.05):
-        """A call that needs something the console is still taking in (a site just added): asked again until it is taken."""
+        """A call that needs something the console is still taking in (a station just attached, still connecting):
+        asked again until it is taken."""
         until = time.time() + within
         while True:
             answer = self.call(method, params, site)
@@ -176,10 +185,12 @@ class Console:
                 return answer
             time.sleep(every)
 
-    # What is there, by the names a person uses.
+    # What is there. A call names a robot, a joint or a station camera by its label, so these are for scripts that
+    # need more than the name: a robot's key, its bus, whether it is there at all.
 
     def sites(self):
-        return self.ask('console.describe')['sites']
+        """Every site, in full, whatever site this Console is for."""
+        return self.full('console.describe', wide=True)['sites']
 
     def site_of(self, name=None):
         """A site by its id or its label; the one this console was made for, or the first, where none is named."""
@@ -200,17 +211,20 @@ class Console:
         return found[0]
 
     def robot(self, label, site=None):
-        """A robot of a site by its label ('lamp', 'SO-101 follower'): its key is robot['key'], its bus robot['key'][4:]."""
+        """A robot of a site by its label ('Lamp', 'SO-101 follower'), part of it or any case: its key is robot['key']."""
         return self._one(self.site_of(site)['robots'], label, 'robot')
 
     def camera(self, label, site=None):
         return self._one(self.site_of(site)['cameras'], label, 'camera')
 
     def bus(self, robot_label, site=None):
-        """The adapter serial servos.move and servos.pose take for a robot's bus."""
-        return self.robot(robot_label, site)['key'][4:].split('|')[0]
+        """The adapter serial of a robot's servo bus, as servos.list in full names its buses."""
+        key = self.robot(robot_label, site)['key']
+        if not key.startswith('bus:'):
+            raise SystemExit(f'{robot_label} is on no servo bus (its key is {key})')
+        return key[4:].split('|')[0]
 
-    # Waiting.
+    # Waiting, and going back.
 
     def wait(self, timeout=60.0):
         """Until the link answers: after a launch, the page takes a few seconds more than agent.json does."""
@@ -223,10 +237,10 @@ class Console:
 
     def wait_sampled(self, sites=None, timeout=120.0):
         """Until each site's recording has its extent and its overview sampled. Before that the timeline says "sampling
-        history", signals.history is refused and a seek waits behind the sampling. Seconds it took, or None."""
+        history", signals.history is refused and a seek finds no moment. Seconds it took, or None."""
         began = time.time()
         while time.time() - began < timeout:
-            answer = self.call('console.describe', timeout=10)
+            answer = self.call('console.describe', {'detail': 'full'}, timeout=10, wide=True)
             if answer.get('ok'):
                 asked = [s for s in answer['result']['sites'] if sites is None or s['id'] in sites]
                 if not asked:
@@ -236,32 +250,60 @@ class Console:
             time.sleep(1.0)
         return None
 
-    def settle(self, timeout=5):
-        """Until the screen shows every change made before this (a camera walking its orbit is not waited for)."""
-        return self.call('console.settle', {'timeout': timeout})
+    def change(self):
+        """The number of the console's latest change, whoever made it. Read it before the first change of a session:
+        back(that number) puts the screen back as it stood then."""
+        answer = self.call('console.describe', {'detail': 'problems'}, timeout=10)
+        if 'console' not in answer:
+            raise Refused('console.describe', answer.get('error'))
+        return answer['console']['change']
+
+    def done(self, change=None, timeout=5):
+        """Until a change (the latest where none is named) is drawn and the screen is at rest: console.wait. The answer
+        says `done`, and where it is False what is `still` on its way, or that the drawing is `failing`. A camera
+        walking on round its orbit is not waited for; its glide to the first point is."""
+        params = {'timeout': timeout}
+        if change is not None:
+            params['change'] = change
+        return self.ask('console.wait', params)
+
+    def back(self, to):
+        """The screen's arrangement as it stood after change `to` (console.restore): panels, kinds, each site's bench,
+        view cameras, lanes and timeline. A person's changes since go back with yours: the receipt says whose each was.
+        Never put back: which sites are attached, Motion, and where any servo is."""
+        return self.ask('console.restore', {'to': to})
 
     # The console's own picture of its window, through its MCP server as any client gets it.
 
-    def screenshot(self, path, scale=0.5, format='jpeg', settle=True):
-        """Writes the picture to `path` (make it absolute) and returns what the console said of it. Each picture waits up
-        to 3 s for the screen to settle unless settle is False, so this is for looking, not for filming."""
+    def screenshot(self, path, scale=0.5, format='jpeg', settle=True, panel=None, site=None):
+        """Writes the picture to `path` (make it absolute) and returns the console's caption: which change it shows, and
+        what was still moving. `panel` pictures one panel, named as layout.get names it ('bench', 'bench close',
+        'timeline') or by the title it shows ('Lamp', 'Camera 1'); a station camera's panel is the frame it shows.
+        Each picture waits up to 3 s for the latest change unless settle is False, so this is for looking, not filming."""
         link = self.link()
         mcp = link['mcp']
 
-        def post(message, protocol=None):
+        def post(message, protocol=None, session=None):
             headers = {'authorization': mcp['headers']['Authorization'], 'content-type': 'application/json', 'accept': 'application/json, text/event-stream'}
             if protocol:
                 headers['mcp-protocol-version'] = protocol
+            if session:
+                headers['mcp-session-id'] = session
             request = urllib.request.Request(mcp['url'], data=json.dumps(message).encode(), headers=headers)
             with urllib.request.urlopen(request, timeout=30) as response:
-                return json.load(response)
+                return json.load(response), response.headers.get('mcp-session-id')
 
-        hello = post({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
-                      'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'cockpit.py', 'version': '0'}}})
+        hello, session = post({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+                               'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': self.caller, 'version': '0'}}})
         arguments = {'scale': scale, 'format': format}
         if not settle:
             arguments['settle'] = False
-        answer = post({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'screenshot', 'arguments': arguments}}, hello['result']['protocolVersion'])
+        if panel:
+            arguments['panel'] = panel
+            if site or self.site:
+                arguments['site'] = self.site_id(site or self.site)
+        answer, _ = post({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'screenshot', 'arguments': arguments}},
+                         hello['result']['protocolVersion'], session)
         result = answer.get('result') or {}
         image = next((part for part in result.get('content', []) if part.get('type') == 'image'), None)
         if answer.get('error') or result.get('isError') or image is None:
@@ -272,45 +314,43 @@ class Console:
         return next((part.get('text', '') for part in result['content'] if part.get('type') == 'text'), '')
 
 
-    def blank(self):
-        """Whether the canvas draws nothing right now (picture_blank of a small picture taken at once)."""
-        import tempfile
-        with tempfile.TemporaryDirectory() as folder:
-            self.screenshot(os.path.join(folder, 'look.jpg'), 0.25, 'jpeg', settle=False)
-            return picture_blank(os.path.join(folder, 'look.jpg'))
-
-
 def _keys(console):
-    """Every site at a glance: what a script needs before it can name anything."""
-    described = console.ask('console.describe')
-    servos = {s['id']: s for s in (console.call('servos.list').get('result') or {}).get('sites', [])}
+    """Every site at a glance: what there is to name, and how each thing stands."""
+    described = console.full('console.describe')
+    servos = {s['id']: s for s in (console.call('servos.list', {'detail': 'full'}).get('result') or {}).get('sites', [])}
     views = {s['site']: s for s in (console.call('views.list').get('result') or {}).get('sites', [])}
-    kinds = [k['kind'] for k in (console.call('library.list').get('result') or {}).get('kinds', []) if k.get('defined')]
-    print(f"window {described['window']['w']}x{described['window']['h']}; kinds defined on the way: {', '.join(kinds) or 'none'}")
+    kinds = [k['kind'] for k in (console.call('library.list', {'detail': 'full'}).get('result') or {}).get('kinds', []) if k.get('defined')]
+    stamp = console.call('console.describe', {'detail': 'problems'}).get('console', {})
+    print(f"window {described['window']['w']}x{described['window']['h']}; change {stamp.get('change', '?')}; kinds defined on the way: {', '.join(kinds) or 'none'}")
     for site in described['sites']:
         moving = servos.get(site['id'], {})
         recording = site['recording']
         print(f"\nsite {site['id']} ({site['label']}): motion {moving.get('motion', '?')}; station {moving.get('station', '?')}; "
               f"{'live' if recording['follow'] else 'paused'}; history {'sampled' if recording['extentKnown'] and not recording['shapeSampling'] else 'still sampling'}")
-        buses = {b['serial']: b for b in moving.get('buses', [])}
+        buses = {'bus:' + b['key']: b for b in moving.get('buses', [])}
         for robot in site['robots']:
-            serial = robot['key'][4:].split('|')[0]
-            bus = buses.get(serial, {})
-            holding = [m['id'] for m in bus.get('motors', []) if m.get('torque')]
-            print(f"  robot  {robot['label']:<22} {robot['key']:<34} {robot['model']}/{robot['role']}"
-                  f"  {len(bus.get('motors', []))} motors, {bus.get('voltageV', '?')} V" + (f", holding {holding}" if holding else ''))
+            bus = buses.get(robot['key'], {})
+            motors = bus.get('motors', [])
+            holding = [m.get('name') or m['id'] for m in motors if m.get('torque')]
+            print(f"  robot  {robot['label']:<22} {robot['key']:<40} {robot['model']}/{robot['role']}"
+                  + (f"  {bus.get('voltageV', '?')} V" if bus else '') + (f", holding {holding}" if holding else ''))
+            if motors:
+                print('         joints: ' + ', '.join(f"{m['id']} {m.get('name') or '(no name)'}" for m in motors))
         for camera in site['cameras']:
             print(f"  camera {camera['label']:<22} {camera['key']}  ({camera['stream']}, {camera['state']})")
+        for lamp in site.get('lamps', []):
+            print(f"  lamp   {lamp['lamp']}  (a Wi-Fi lamp, {'reached' if lamp.get('online') else 'not reached'}: lamps.list tells of it)")
         seen = views.get(site['id'], {})
         if seen:
             print('  views  ' + ', '.join(f"{v['view']} through {v['camera']}" for v in seen.get('views', [])) + '; cameras ' + ', '.join(c['name'] for c in seen.get('cameras', [])))
-        print(f"  lanes  {len(site.get('lanes', []))}: " + ', '.join(lane['label'] for lane in site.get('lanes', [])))
+        lanes = site.get('lanes', [])
+        print(f"  lanes  {len(lanes)}, {'the console’s choice' if site.get('lanesAutomatic') else 'as pinned'}: " + ', '.join(lane['id'].split('#')[-1] for lane in lanes))
         for note in site.get('notes', []):
-            print(f"  note   {note['text']}")
+            print(f"  note   {note['text'] if isinstance(note, dict) else note}")
 
 
 def main(argv):
-    rest, said = flags(argv, valued=('--profile', '--site', '--timeout', '--scale', '--format'), switches=('--sampled', '--no-settle'))
+    rest, said = flags(argv, valued=('--profile', '--site', '--timeout', '--scale', '--format', '--panel'), switches=('--sampled', '--no-settle', '--full'))
     profile, site = said.get('--profile'), said.get('--site')
     if not rest:
         raise SystemExit(__doc__)
@@ -331,21 +371,26 @@ def main(argv):
             print('the console answers')
     elif what == 'shot':
         if len(rest) < 2:
-            raise SystemExit('shot FILE [--scale 0.5] [--format jpeg|png, by default from FILE] [--no-settle]')
+            raise SystemExit('shot FILE [--panel NAME] [--site S] [--scale 0.5] [--format jpeg|png, by default from FILE] [--no-settle]')
         try:
             fmt = said.get('--format') or ('png' if rest[1].lower().endswith('.png') else 'jpeg')
-            print(console.screenshot(os.path.abspath(rest[1]), float(said.get('--scale', 0.5)), fmt, '--no-settle' not in said), os.path.abspath(rest[1]))
+            print(console.screenshot(os.path.abspath(rest[1]), float(said.get('--scale', 0.5)), fmt, '--no-settle' not in said, said.get('--panel')), os.path.abspath(rest[1]))
         except Refused as refused:
             raise SystemExit(str(refused))
-        if picture_blank(os.path.abspath(rest[1])):
-            print('THE CANVAS IS BLANK: nothing is drawn under the top bar. See references/known-issues.md, "3D views".')
-            sys.exit(3)
-    elif what == 'blank':
-        blank = console.blank()
-        print({True: 'blank: nothing is drawn under the top bar', False: 'drawn', None: 'cannot tell: Pillow is not installed'}[blank])
-        sys.exit(3 if blank else 0)
+    elif what == 'change':
+        print(console.change())
+    elif what == 'back':
+        if len(rest) != 2 or not rest[1].isdigit():
+            raise SystemExit('back N: the number of the change to go back to (cockpit.py change, read before your first change)')
+        try:
+            print(console.back(int(rest[1]))['words'])
+        except Refused as refused:
+            raise SystemExit(str(refused))
     else:
-        answer = console.call(what, json.loads(rest[1]) if len(rest) > 1 else None)
+        params = json.loads(rest[1]) if len(rest) > 1 else None
+        if '--full' in said:
+            params = {'detail': 'full', **(params or {})}
+        answer = console.call(what, params)
         print(json.dumps(answer))
         sys.exit(0 if answer.get('ok') else 1)
 

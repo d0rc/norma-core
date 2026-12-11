@@ -2,16 +2,15 @@
   "robot": "Lamp",
   "speed": 36,
   "acceleration": 5,
-  "names": {"1": "base", "2": "shoulder", "3": "elbow", "4": "wrist", "5": "head"},
   "gestures": [
-    {"name": "wakes and looks left", "degrees": {"1": 18, "4": 6, "5": 12}},
-    {"name": "looks back to the bench", "degrees": {"1": 0, "4": 0, "5": 0}},
-    {"name": "looks right", "degrees": {"1": -18, "4": -4, "5": -12}},
-    {"name": "bows to the bench", "degrees": {"1": 0, "2": -8, "3": -12, "4": 8, "5": 0}},
-    {"name": "nods", "degrees": {"4": 3}},
-    {"name": "nods back", "degrees": {"4": 12}},
-    {"name": "rises and stretches", "degrees": {"2": 4, "3": 4, "4": -2}},
-    {"name": "comes home", "degrees": {"1": 0, "2": 0, "3": 0, "4": 0, "5": 0}}
+    {"name": "wakes and looks left", "degrees": {"base_yaw": 18, "wrist": 6, "head_roll": 12}},
+    {"name": "looks back to the bench", "degrees": {"base_yaw": 0, "wrist": 0, "head_roll": 0}},
+    {"name": "looks right", "degrees": {"base_yaw": -18, "wrist": -4, "head_roll": -12}},
+    {"name": "bows to the bench", "degrees": {"base_yaw": 0, "shoulder": -8, "elbow": -12, "wrist": 8, "head_roll": 0}},
+    {"name": "nods", "degrees": {"wrist": 3}},
+    {"name": "nods back", "degrees": {"wrist": 12}},
+    {"name": "rises and stretches", "degrees": {"shoulder": 4, "elbow": 4, "wrist": -2}},
+    {"name": "comes home", "degrees": {"base_yaw": 0, "shoulder": 0, "elbow": 0, "wrist": 0, "head_roll": 0}}
   ],
   "calls": [[0, 1], [2, 3], [4, 5, 6, 7]]
 }

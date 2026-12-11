@@ -16,18 +16,22 @@ FILE is JSON:
     {"robot": "Lamp",                        the label the console shows; its bus is found from it
      "site": "bench-a-lan",                  optional: the site's id or label (--site wins)
      "speed": 36, "acceleration": 5,         servos.pose's (10..150 steps a second, 1..20); "torque": 50..400 is optional
-     "names": {"1": "base", "2": "shoulder"},     optional, for the printout
-     "hold": ["7"],                          joints kept where they stand all through (armed, so they cannot sag)
+     "hold": ["head_roll"],                  joints kept where they stand all through (armed, so they cannot sag)
      "gestures": [
-       {"name": "looks left",  "degrees": {"1": 18, "4": 6}},
-       {"name": "nods",        "ticks":   {"4": 34}},
-       {"name": "comes home",  "degrees": {"1": 0, "4": 0}}],
+       {"name": "looks left",  "degrees": {"base_yaw": 18, "wrist": 6}},
+       {"name": "nods",        "ticks":   {"wrist": 34}},
+       {"name": "comes home",  "degrees": {"base_yaw": 0, "wrist": 0}}],
      "calls": [[0, 1], [2]],                 optional: which gestures go in one servos.pose call (12 poses at most)
      "stop": {"off": 8, "current": 40, "temperature": 45}}         what counts as outside the plan; see "current" below
 
+A joint is named as the console names it (servos.py prints the names), or by its motor's id ("1"); "names" may give
+names of your own to ids for the printout, where the bench has no description of the robot.
+
 Every number of a gesture is an offset from the START pose: where the joints stood when the plan was made. A joint
 a gesture leaves out stays where the last gesture left it, so "comes home" names every joint that moved with 0.
-Which way a joint turns for a positive offset is not written anywhere: find it with one small servos.move first.
+An offset is in the servo's own turn (4096 ticks are 360 degrees) and positive toward more ticks. Which way that is
+on the bench, servos.py --turns says in the console's words; where its line reads "more ticks (fewer degrees)", the
+robot's description counts that joint the other way, and an offset here still goes with the ticks.
 
 The release rule. A joint is let go only if the run ended without a stop, the plan ended in the start pose, and the
 joint was free when the plan was made. A pose the robot rested in with torque off is a pose it can be left in; any
@@ -101,8 +105,10 @@ def plan(console, spec, scale=1.0, site=None):
     site = servos.read(console, servos.one_site(console, site or spec.get('site')))
     made.site, made.robot, made.scale = site['id'], spec['robot'], scale
     made.bus = console.bus(spec['robot'], site['id'])
-    motors = {m['id']: m for m in servos.bus_of(site, made.bus)['motors']}
-    made.names = {int(i): name for i, name in spec.get('names', {}).items()}
+    bus = servos.bus_of(site, made.bus)
+    motors = {m['id']: m for m in bus['motors']}
+    motor = lambda key: servos.motor_of(key, bus)
+    made.names = {**{m['id']: m['name'] for m in bus['motors'] if m.get('name')}, **{int(i): name for i, name in spec.get('names', {}).items()}}
     made.speed, made.acceleration, made.torque = spec.get('speed', 36), spec.get('acceleration', 5), spec.get('torque')
     made.stop.update(spec.get('stop', {}))
     if 'current' not in made.stop:
@@ -113,8 +119,8 @@ def plan(console, spec, scale=1.0, site=None):
         else:
             made.stop['current'] = REHEARSAL_CURRENT
             made.notes.append(f'current stop {REHEARSAL_CURRENT} (the rehearsal default): write the value this run suggests into the file')
-    hold = [int(i) for i in spec.get('hold', [])]
-    used = sorted({int(i) for g in spec['gestures'] for i in {**g.get('degrees', {}), **g.get('ticks', {})}} | set(hold))
+    hold = [motor(i) for i in spec.get('hold', [])]
+    used = sorted({motor(i) for g in spec['gestures'] for i in {**g.get('degrees', {}), **g.get('ticks', {})}} | set(hold))
     for i in used:
         if i not in motors:
             raise SystemExit(f"{spec['robot']} has no motor {i}: it has {sorted(motors)}")
@@ -134,8 +140,8 @@ def plan(console, spec, scale=1.0, site=None):
     at = dict(made.start)
     for gesture in spec['gestures']:
         to = dict(at)
-        offsets = {int(i): d * TICKS_PER_DEGREE for i, d in gesture.get('degrees', {}).items()}
-        offsets.update({int(i): t for i, t in gesture.get('ticks', {}).items()})
+        offsets = {motor(i): d * TICKS_PER_DEGREE for i, d in gesture.get('degrees', {}).items()}
+        offsets.update({motor(i): t for i, t in gesture.get('ticks', {}).items()})
         for i, offset in offsets.items():
             asked = round(made.start[i] + offset * scale)
             to[i] = max(lo[i], min(hi[i], asked))
@@ -216,16 +222,17 @@ def run(console, made, mark=print):
             reason = f"{name}: {(answer.get('error') or {}).get('message')}"
             mark('STOPPED ' + reason)
             return reason
-        result = answer['result']
-        worst = max(abs(j['settled'] - j['to']) for j in result['joints'])
-        peak = max(j['peakCurrent'] for j in result['joints'])
-        hot = max(j['temperatureC'] for j in result['joints'])
+        went = servos.posed(answer['result'], servos.bus_of(site, made.bus))
+        # Against the call's last pose for each joint: what the console says it asked may be a nudge past it.
+        last = {i: v for pose in poses for i, v in pose.items()}
+        worst = max(abs(went['settled'][i] - last[i]) for i in last)
+        peak, hot = went['peak'], went['hot']
         made.peak = max(made.peak, peak)
-        mark(f"  {result['tookMs'] / 1000:.1f} s, off by at most {worst}, nudges {result['nudges']}, peak current {peak}, {hot} C, others moved {result['otherMoved']}: "
-             + ', '.join(f"{made.name(j['motor'])} {j['from']}->{j['settled']}" for j in result['joints']))
+        mark(f"  {went['took']:.1f} s, off by at most {worst}, nudges {went['nudges']}, peak current {peak}, {hot} C, others moved {went['others']}: "
+             + ', '.join(f"{made.name(i)} {went['from'][i]}->{went['settled'][i]}" for i in last))
         # A loaded joint is left a few ticks short by the servo's own control; more than that, a high current, a warm
         # servo or a joint nobody drove moving: the bench is not doing what the plan says. Stop while the joints hold.
-        if worst > made.stop['off'] or peak >= made.stop['current'] or hot >= made.stop['temperature'] or result['otherMoved']:
+        if worst > made.stop['off'] or peak >= made.stop['current'] or hot >= made.stop['temperature'] or went['others']:
             reason = f'{name}: outside the plan'
             mark('STOPPED ' + reason)
             return reason
@@ -239,7 +246,7 @@ def _let_go(console, bus, motor, site):
     if not answer.get('ok'):
         return False, 'REFUSED ' + str((answer.get('error') or {}).get('message'))
     entry = next((m for m in answer['result'].get('motors', []) if m.get('id') == motor), {})
-    return not entry.get('torque', False), answer['result'].get('said', 'ok')
+    return entry.get('torque') is False, answer['result'].get('said', 'ok')
 
 
 def release(console, bus, motors, mark=print, site=None):
@@ -279,7 +286,7 @@ def main(argv):
     rest, said = flags(argv, valued=('--profile', '--site', '--scale', '--marks'), switches=('--go', '--release'))
     if len(rest) != 1:
         raise SystemExit(__doc__)
-    console = Console(said.get('--profile'))
+    console = Console(said.get('--profile'), caller='gesture.py')
     made = plan(console, load(rest[0]), float(said.get('--scale', 1.0)), said.get('--site'))
     show(made)
     if not said.get('--go'):

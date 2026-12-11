@@ -4,7 +4,7 @@ The joints a move drove are holding where they stopped. That is safe for minutes
 (`servos.py ROBOT --site "$SITE" --samples 3`), then pick the case. Tell the person at the bench what happened before any recipe
 that moves something.
 
-## A chain stopped part way (a refusal, "outside the plan", "did not settle in time")
+## A chain stopped part way (a refusal, "outside the plan", "did not settle in time", "did not come through in time")
 
 The driven joints hold at whatever pose they reached; joints the chain never named are free as before.
 
@@ -18,7 +18,7 @@ The driven joints hold at whatever pose they reached; joints the chain never nam
   ```
 
   Without a marks file, give the start pose `gesture.py` printed as JSON in place of `--start`
-  (`'{"2": <ticks>, "3": <ticks>}'`); never a pose copied from another robot or another day. `walk_to.py` makes
+  (`'{"shoulder": <ticks>, "elbow": <ticks>}'`); never a pose copied from another robot or another day. `walk_to.py` makes
   three poses a call and reads between calls; it stops when a joint lands more than 8 ticks short, when a call
   gains nothing, at its current and temperature stops, and when a joint nobody drove moves. Name every joint that
   holds weight, also those already home, so they stay armed while the others travel.
@@ -26,8 +26,8 @@ The driven joints hold at whatever pose they reached; joints the chain never nam
   joint far from where the plan had it means it slipped or was blocked), move nothing. Leave it holding and ask
   the person at the bench to look. A blocked joint that is sent further away from where it is will drive there the
   moment it comes free.
-- Home reached and the robot was resting there before: `release.py ROBOT MOTOR… --rests --start full.json`, which
-  checks each joint is within 12 ticks of its start pose, lets go one motor at a time and reads them a second later.
+- Home reached and the robot was resting there before: `release.py ROBOT JOINT… --rests --start full.json`, which
+  checks each joint is within 12 ticks of its start pose, lets go one joint at a time and reads them a second later.
 
 ## A joint fell, or stands outside its calibrated range
 
@@ -38,7 +38,7 @@ it toward the range, 64 ticks a call.
 2. Arm the neighbours where they stand, so nothing else flops when the fallen joint lifts. What was done: a small
    `servos.move` on each (`by: 8`). By the code, one `servos.pose` with a single pose naming each neighbour at its
    present position does the same in one call; that has not been tried on a bench.
-3. Walk the fallen joint in: `servos.move {bus, motor, by: +64 or -64, speed: 50, torque: 400}` toward the range,
+3. Walk the fallen joint in: `servos.move {robot, joint, by: +64 or -64, speed: 50, torque: 400}` toward the range,
    reading after each call. This is the one place where a call that reports a stop is followed by another: the
    joint is lifting the arm's weight from a bad angle, so it lands some 15 ticks short and the call says "stopped"
    while the joint in fact holds and gains about 50 ticks. Judge by `servos.py`, not by the word, and keep to these
@@ -52,20 +52,23 @@ it toward the range, 64 ticks a call.
 
 ## A release that did not take
 
-`servos.release` answered ok, yet `servos.py` shows a motor still HOLDS. Ask again for that motor alone:
-`servos.release {bus, motor}`. Twice is the most this ever needed. If it still holds, leave it (holding at a rest
+`servos.release` answered ok, yet `servos.py` shows a joint still HOLDS (the answer's own `motors[].torque` says
+so too, and its words end "still holding: motor N"). Ask again for that joint alone:
+`servos.release {robot, joint}`. Twice is the most this ever needed. If it still holds, leave it (holding at a rest
 pose harms nothing but warms the servo slowly) and tell the person.
 
 ## Motion went off while joints hold
 
-A console restart or a dropped station turns Motion off, and then both moves and releases are refused. The servos
+A console restart, a dropped station, or a site taken out and attached again turns Motion off, and then both moves
+and releases are refused. The servos
 keep holding on their own. Do not try to work around the switch. Tell the person exactly which joints hold and in
 what pose, and that after they turn Motion on again you can bring the robot to rest and release it, or that they
 can support the arm and power the bus down by hand.
 
 ## A servo is hot, or a reading says so
 
-Read three times. One odd reading among normal ones is a misread: ask the move again once. Three readings at
+Read three times. One odd reading among normal ones is a misread: ask the move again once. (During a move the
+console now waits for a second frame before it stops for heat or voltage; before a move it still refuses on one.) Three readings at
 45 C or more are real: stop planning new moves, bring the robot home if it is not there (short, direct:
 `walk_to.py … --hot 52`, since its own stop is 45), release, and wait. The console refuses above 55 C by itself.
 
